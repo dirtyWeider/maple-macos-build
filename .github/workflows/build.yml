@@ -1,0 +1,87 @@
+
+name: Build Maple CPU macOS ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: System information
+        run: |
+          uname -m
+          sw_vers
+          cmake --version
+          test "$(uname -m)" = "arm64"
+
+      - name: Download Maple source
+        run: |
+          git clone --recursive \
+            https://github.com/deepgrove-ai/llama.cpp.git \
+            maple
+
+      - name: Configure
+        working-directory: maple
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_NATIVE=OFF \
+            -DGGML_METAL=OFF \
+            -DGGML_ACCELERATE=ON \
+            -DGGML_BACKEND_DL=OFF \
+            -DLLAMA_CURL=OFF \
+            -DLLAMA_BUILD_TESTS=OFF \
+            -DLLAMA_BUILD_EXAMPLES=ON \
+            -DLLAMA_BUILD_TOOLS=ON \
+            -DLLAMA_BUILD_SERVER=ON
+
+      - name: Build
+        working-directory: maple
+        run: |
+          cmake --build build \
+            --config Release \
+            --target llama-completion llama-server llama-bench \
+            -j 3
+
+      - name: Prepare portable package
+        run: |
+          mkdir -p dist
+
+          cp maple/build/bin/llama-completion dist/
+          cp maple/build/bin/llama-server dist/
+          cp maple/build/bin/llama-bench dist/
+          cp maple/LICENSE dist/
+
+          git -C maple rev-parse HEAD \
+            > dist/BUILD-COMMIT.txt
+
+          for binary in dist/llama-*; do
+            chmod +x "$binary"
+            codesign --force --sign - "$binary"
+            file "$binary"
+            otool -L "$binary"
+            "$binary" --help > /dev/null 2>&1
+          done
+
+          tar -czf maple-macos-arm64.tar.gz -C dist .
+
+          shasum -a 256 maple-macos-arm64.tar.gz \
+            > maple-macos-arm64.sha256
+
+      - name: Upload portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: maple-macos-arm64
+          path: |
+            maple-macos-arm64.tar.gz
+            maple-macos-arm64.sha256
+          retention-days: 30
