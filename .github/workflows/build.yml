@@ -7,14 +7,14 @@ on:
       runner:
         description: Select macOS build runner
         required: true
-        default: macos-15-intel
+        default: macos-latest
         type: choice
         options:
-          - macos-15-intel
-          - macos-26-intel
+          - macos-latest
           - macos-15
           - macos-26
-          - macos-latest
+          - macos-15-intel
+          - macos-26-intel
 
 permissions:
   contents: read
@@ -41,6 +41,7 @@ jobs:
       - name: Install dependencies
         run: |
           command -v cmake || brew install cmake
+          brew install dylibbundler
           cmake --version
 
       - name: Configure ARM64 CPU build
@@ -70,7 +71,7 @@ jobs:
 
       - name: Prepare standalone package
         run: |
-          mkdir -p dist
+          mkdir -p dist/libs
 
           cp build/bin/llama-server dist/
           cp build/bin/llama-bench dist/
@@ -82,30 +83,57 @@ jobs:
           done
 
           cp LICENSE dist/
-
           git rev-parse HEAD > dist/BUILD-COMMIT.txt
 
           for binary in dist/llama-*; do
-            echo "Checking $binary"
-
             chmod +x "$binary"
-
             file "$binary"
-
             lipo "$binary" -verify_arch arm64
+          done
 
-            otool -L "$binary"
+      - name: Bundle dynamic libraries
+        run: |
+          for binary in dist/llama-*; do
+            echo "Bundling dependencies for $binary"
 
+            dylibbundler \
+              -b -of \
+              -x "$binary" \
+              -d dist/libs/ \
+              -p @executable_path/libs/
+          done
+
+      - name: Sign standalone package
+        run: |
+          find dist/libs -type f -name '*.dylib' \
+            -exec codesign --force --sign - {} \;
+
+          for binary in dist/llama-*; do
             codesign --force --sign - "$binary"
-
             codesign --verify "$binary"
           done
 
-          ls -lh dist/
+      - name: Verify dynamic dependencies
+        run: |
+          find dist -type f | while IFS= read -r binary; do
+            if file "$binary" | grep -q 'Mach-O'; then
+              echo "Checking $binary"
+
+              lipo "$binary" -verify_arch arm64
+              otool -L "$binary"
+
+              if otool -L "$binary" | grep -E \
+                '/opt/homebrew/|/usr/local/|/Users/runner/'; then
+                echo "ERROR: External dependency detected"
+                exit 1
+              fi
+            fi
+          done
 
       - name: Test binaries on ARM64
         if: runner.arch == 'ARM64'
         run: |
+          ./dist/llama-server --version
           ./dist/llama-server --help
           ./dist/llama-bench --help
 
@@ -116,6 +144,7 @@ jobs:
           shasum -a 256 maple-macos-arm64.tar.gz \
             > maple-macos-arm64.sha256
 
+          du -sh dist/
           ls -lh maple-macos-arm64.tar.gz
 
       - name: Upload standalone artifact
