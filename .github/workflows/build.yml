@@ -1,15 +1,27 @@
 
-name: Build Maple macOS Standalone CPU
+name: Build Maple macOS ARM64 CPU
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Select macOS build runner
+        required: true
+        default: macos-15-intel
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-15
+          - macos-26
+          - macos-latest
 
 permissions:
   contents: read
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 60
 
     steps:
@@ -17,8 +29,8 @@ jobs:
         run: |
           uname -m
           sw_vers
+          xcodebuild -version
           sysctl -n hw.ncpu
-          test "$(uname -m)" = "arm64"
 
       - name: Checkout Maple repository
         uses: actions/checkout@v4
@@ -26,15 +38,17 @@ jobs:
           repository: deepgrove-ai/llama.cpp
           submodules: recursive
 
-      - name: Install system dependencies
+      - name: Install dependencies
         run: |
           command -v cmake || brew install cmake
           cmake --version
 
-      - name: Configure CPU build
+      - name: Configure ARM64 CPU build
         run: |
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_SYSTEM_NAME=Darwin \
+            -DCMAKE_SYSTEM_PROCESSOR=arm64 \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
             -DBUILD_SHARED_LIBS=OFF \
@@ -61,27 +75,25 @@ jobs:
           cp build/bin/llama-server dist/
           cp build/bin/llama-bench dist/
 
-          if [ -f build/bin/llama-completion ]; then
-            cp build/bin/llama-completion dist/
-          fi
-
-          if [ -f build/bin/llama-cli ]; then
-            cp build/bin/llama-cli dist/
-          fi
+          for name in llama-cli llama-completion; do
+            if [ -f "build/bin/$name" ]; then
+              cp "build/bin/$name" dist/
+            fi
+          done
 
           cp LICENSE dist/
-
           git rev-parse HEAD > dist/BUILD-COMMIT.txt
 
           for binary in dist/llama-*; do
             chmod +x "$binary"
-            codesign --force --sign - "$binary"
             file "$binary"
             lipo -verify_arch arm64 "$binary"
             otool -L "$binary"
+            codesign --force --sign - "$binary"
           done
 
-      - name: Test standalone binaries
+      - name: Test binaries on ARM64
+        if: runner.arch == 'ARM64'
         run: |
           ./dist/llama-server --help
           ./dist/llama-bench --help
