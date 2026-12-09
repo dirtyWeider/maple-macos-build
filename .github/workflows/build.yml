@@ -1,5 +1,5 @@
 
-name: Build Maple macOS ARM64 CPU
+name: Build Maple macOS ARM64 CPU Portable
 
 on:
   workflow_dispatch:
@@ -38,14 +38,15 @@ jobs:
           repository: deepgrove-ai/llama.cpp
           submodules: recursive
 
-      - name: Install dependencies
+      - name: Install build dependencies
         run: |
           command -v cmake || brew install cmake
-          brew install dylibbundler
           cmake --version
 
       - name: Configure ARM64 CPU build
         run: |
+          rm -rf build
+
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_SYSTEM_NAME=Darwin \
@@ -58,10 +59,20 @@ jobs:
             -DGGML_ACCELERATE=ON \
             -DGGML_BACKEND_DL=OFF \
             -DLLAMA_CURL=OFF \
+            -DLLAMA_OPENSSL=OFF \
+            -DLLAMA_BUILD_BORINGSSL=OFF \
+            -DLLAMA_BUILD_LIBRESSL=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=TRUE \
             -DLLAMA_BUILD_TESTS=OFF \
-            -DLLAMA_BUILD_EXAMPLES=ON \
+            -DLLAMA_BUILD_EXAMPLES=OFF \
             -DLLAMA_BUILD_TOOLS=ON \
             -DLLAMA_BUILD_SERVER=ON
+
+      - name: Verify CMake configuration
+        run: |
+          grep -E \
+            'LLAMA_OPENSSL:|LLAMA_BUILD_BORINGSSL:|LLAMA_BUILD_LIBRESSL:|GGML_METAL:' \
+            build/CMakeCache.txt
 
       - name: Build release binaries
         run: |
@@ -69,9 +80,9 @@ jobs:
             --config Release \
             -j "$(sysctl -n hw.ncpu)"
 
-      - name: Prepare standalone package
+      - name: Prepare portable package
         run: |
-          mkdir -p dist/libs
+          mkdir -p dist
 
           cp build/bin/llama-server dist/
           cp build/bin/llama-bench dist/
@@ -86,48 +97,37 @@ jobs:
           git rev-parse HEAD > dist/BUILD-COMMIT.txt
 
           for binary in dist/llama-*; do
+            echo "Checking $binary"
+
             chmod +x "$binary"
             file "$binary"
             lipo "$binary" -verify_arch arm64
-          done
 
-      - name: Bundle dynamic libraries
-        run: |
-          for binary in dist/llama-*; do
-            echo "Bundling dependencies for $binary"
-
-            dylibbundler \
-              -b -of \
-              -x "$binary" \
-              -d dist/libs/ \
-              -p @executable_path/libs/
-          done
-
-      - name: Sign standalone package
-        run: |
-          find dist/libs -type f -name '*.dylib' \
-            -exec codesign --force --sign - {} \;
-
-          for binary in dist/llama-*; do
             codesign --force --sign - "$binary"
             codesign --verify "$binary"
           done
 
-      - name: Verify dynamic dependencies
+      - name: Verify standalone dependencies
         run: |
-          find dist -type f | while IFS= read -r binary; do
-            if file "$binary" | grep -q 'Mach-O'; then
-              echo "Checking $binary"
+          for binary in dist/llama-*; do
+            echo "Dependencies of $binary"
 
-              lipo "$binary" -verify_arch arm64
-              otool -L "$binary"
+            otool -L "$binary"
 
-              if otool -L "$binary" | grep -E \
-                '/opt/homebrew/|/usr/local/|/Users/runner/'; then
-                echo "ERROR: External dependency detected"
-                exit 1
-              fi
-            fi
+            deps="$(otool -L "$binary" | tail -n +2 | awk '{print $1}')"
+
+            while IFS= read -r dep; do
+              [ -z "$dep" ] && continue
+
+              case "$dep" in
+                /usr/lib/*|/System/Library/*)
+                  ;;
+                *)
+                  echo "ERROR: Non-system dependency: $dep"
+                  exit 1
+                  ;;
+              esac
+            done <<< "$deps"
           done
 
       - name: Test binaries on ARM64
@@ -137,14 +137,14 @@ jobs:
           ./dist/llama-server --help
           ./dist/llama-bench --help
 
-      - name: Create archive
+      - name: Create portable archive
         run: |
           tar -czf maple-macos-arm64.tar.gz -C dist .
 
           shasum -a 256 maple-macos-arm64.tar.gz \
             > maple-macos-arm64.sha256
 
-          du -sh dist/
+          ls -lh dist/
           ls -lh maple-macos-arm64.tar.gz
 
       - name: Upload standalone artifact
